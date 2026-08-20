@@ -59,6 +59,24 @@ def record_success(children_seen: int, message: str = "") -> Status:
     return s
 
 
+def record_login() -> Status:
+    """A successful interactive login clears the failure state.
+
+    It does not set last_success_ts -- that means "a successful check", and no
+    messages have been fetched yet. But leaving the state at needs_human would
+    have `vigilo` warning about a session we just renewed.
+    """
+    s = load()
+    now = time.time()
+    s.state = "ok"
+    s.last_attempt_ts = now
+    s.consecutive_failures = 0
+    s.message = "logged in"
+    s.history.append({"ts": now, "state": "login"})
+    _save(s)
+    return s
+
+
 def record_failure(kind: str, message: str) -> Status:
     s = load()
     now = time.time()

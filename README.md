@@ -63,6 +63,10 @@ the first two ever produce a notification.
 
 ## Design commitments
 
+**One request per child, not per thread.** Each thread in the list embeds its
+`lastMessage` with the full body, so triage reads the list and stops. With ~540
+threads per child, fetching each one would make this a crawler.
+
 **It never writes.** The API client has exactly one primitive, `_get`, and no
 `_post`/`_put`/`_delete`. This is enforced by a test, not by convention. Vigilo
 exposes `PUT /message-threads/{id}/read-status`, and calling it would mark your
@@ -83,6 +87,11 @@ be able to fail quietly. Three independent guards:
 **Triage fails noisy, not quiet.** If the model's answer can't be parsed, every
 message is surfaced as `note` rather than dropped. An extra notification is
 recoverable; a swallowed consent form is not.
+
+**It drops data it doesn't need.** `/children/my` returns fødselsnummer, home
+addresses and contact details. None of that is required to decide whether a
+message matters, so it is discarded at the boundary rather than carried into
+state files or prompts.
 
 **Secrets stay in files.** `~/.vigilo-pain-reliever/` is `0700`, tokens and
 cookies `0600`. Not the Keychain — Keychain ACLs are per-binary, so rebuilding

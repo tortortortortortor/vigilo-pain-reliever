@@ -13,12 +13,13 @@ app fires that PUT as a side effect.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
 from .config import API_ROOT, USER_AGENT
-from .errors import TokenRejected, TransientNetworkError
+from .errors import ConfigDriftError, TokenRejected, TransientNetworkError
 from .models import Child, Message, ThreadSummary
 from .storage import TokenBundle
 
@@ -62,7 +63,12 @@ class VigiloClient:
             )
         if resp.status_code == 429 or resp.status_code >= 500:
             raise TransientNetworkError(f"GET {path} returned {resp.status_code}")
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            # A 4xx that is not 401 means we are asking wrongly, not that the
+            # session is bad. Surface it as drift so it cannot read as "quiet".
+            raise ConfigDriftError(
+                f"GET {path} returned {resp.status_code}: {resp.text[:300]}"
+            )
         if not resp.content:
             return None
         return resp.json()
@@ -70,34 +76,55 @@ class VigiloClient:
     # --- reads ---------------------------------------------------------------
 
     def children(self) -> list[Child]:
-        data = self._get("/children/my") or []
-        if isinstance(data, dict):
-            data = data.get("children") or data.get("items") or []
-        return [Child.from_api(d) for d in data]
+        data = self._get("/children/my") or {}
+        items = data.get("items", []) if isinstance(data, dict) else data
+        return [Child.from_api(d) for d in items]
 
     def children_counters(self) -> Any:
         return self._get("/children-counters")
 
     def message_threads(
         self,
-        child_ids: Sequence[str],
+        child_id: str,
         *,
         start_date: str | None = None,
         end_date: str | None = None,
         include_after_school: bool = False,
     ) -> list[ThreadSummary]:
+        """Threads for ONE child.
+
+        The API rejects multiple ids outright:
+        `{"childIds": {"errorCode": "invalid_child_ids",
+                       "message": "Only one child id is supported"}}`
+        """
         params: dict[str, Any] = {
-            "childIds": list(child_ids),
+            "childIds": child_id,
             "includeAfterSchoolMessages": str(include_after_school).lower(),
         }
         if start_date:
             params["startDate"] = start_date
         if end_date:
             params["endDate"] = end_date
-        data = self._get("/message-threads", params) or []
-        if isinstance(data, dict):
-            data = data.get("messageThreads") or data.get("items") or data.get("threads") or []
-        return [ThreadSummary.from_api(d) for d in data]
+        data = self._get("/message-threads", params) or {}
+        items = data.get("items", []) if isinstance(data, dict) else data
+        return [ThreadSummary.from_api(d, child_id=child_id) for d in items]
+
+    def unread_messages(self, children: Sequence[Child]) -> list[Message]:
+        """Every unread message across all children, newest first.
+
+        Uses each thread's embedded `lastMessage`, so this is one request per
+        child rather than one per thread -- with several hundred threads per
+        child that is the whole difference.
+        """
+        out: list[Message] = []
+        for child in children:
+            for t in self.message_threads(child.id):
+                if t.unread:
+                    out.append(
+                        Message.from_thread(t.raw, child_id=child.id, child_name=child.name)
+                    )
+        out.sort(key=lambda m: m.sent_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        return out
 
     def message_thread(self, thread_id: str, *, child_person_id: str | None = None,
                        title: str | None = None, child_name: str | None = None) -> list[Message]:

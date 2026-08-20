@@ -30,6 +30,7 @@ def _print_err(msg: str) -> None:
 def cmd_login(args: argparse.Namespace) -> int:
     print("Åpner nettleser for BankID-innlogging. Fullfør pålogging i vinduet …")
     bundle = auth.interactive_login(timeout_s=args.timeout)
+    status.record_login()
     mins = bundle.seconds_remaining() / 60
     print(f"Innlogget. Token gyldig i {mins:.0f} minutter.")
     report = storage.cookie_report(storage.load_cookie_state())
@@ -45,28 +46,19 @@ def cmd_login(args: argparse.Namespace) -> int:
 
 
 def _collect(token) -> tuple[list, list]:
-    """Fetch children and their new messages. Returns (children, messages)."""
+    """Fetch children and their unread messages. Returns (children, messages).
+
+    Only unread threads are considered. Vigilo's own read-state is a better
+    signal than our bookkeeping alone: if Tor already read something in the app,
+    it should not come back as news here.
+    """
     from .client import VigiloClient
 
     with VigiloClient(token) as client:
         children = client.children()
         if not children:
             return [], []
-        by_id = {c.id: c for c in children}
-        threads = client.message_threads([c.id for c in children])
-
-        messages = []
-        for t in threads:
-            child = by_id.get(t.child_id or "")
-            messages.extend(
-                client.message_thread(
-                    t.id,
-                    child_person_id=t.child_id,
-                    title=t.title,
-                    child_name=child.name if child else None,
-                )
-            )
-    return children, messages
+        return children, client.unread_messages(children)
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -122,13 +114,13 @@ def _check(args: argparse.Namespace) -> int:
         # Everything in the archive is technically "new" to us. Adopt it as the
         # baseline rather than triaging months of backlog and notifying about it.
         seen.save(seen.record(state, [Verdict(m.id, "ignore", "baseline") for m in messages]))
-        status.record_success(len(children), f"baseline seeded with {len(messages)} message(s)")
+        status.record_success(len(children), f"baseline seeded with {len(messages)} unread message(s)")
         notify.write_digest(
-            f"# Vigilo\n\nFørste kjøring: {len(messages)} eksisterende meldinger "
+            f"# Vigilo\n\nFørste kjøring: {len(messages)} uleste meldinger "
             "er markert som sett.\nFra nå av varsles du kun om nye.\n"
         )
         print(
-            f"Første kjøring: {len(children)} barn, {len(messages)} eksisterende "
+            f"Første kjøring: {len(children)} barn, {len(messages)} uleste "
             "meldinger markert som sett. Varsler kun om nye fra nå av."
         )
         return 0
@@ -149,7 +141,7 @@ def _check(args: argparse.Namespace) -> int:
         print(digest)
     else:
         print(
-            f"{len(children)} barn, {len(messages)} meldinger, {len(fresh)} nye"
+            f"{len(children)} barn, {len(messages)} uleste, {len(fresh)} nye"
             + (" — varsel sendt" if sent else " — ingenting som haster")
         )
     if warning:

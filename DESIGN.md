@@ -99,3 +99,59 @@ which does use `authorization_code` + `offline_access` and gets a 30–90 day
 refresh token. The `TokenSource` seam exists so that swap is one file. The
 "browser can't follow `app://…`" objection dissolves the same way silent auth
 did: we read the `Location` header rather than following it.
+
+---
+
+## Confirmed against the live API (first real session)
+
+Everything in this section was observed, not inferred.
+
+### `/children/my`
+
+Returns `{"items": [...]}`. Each child has `id`, `firstName`, `lastName`, and
+`organizationalUnits[].name` / `.groups[].name`.
+
+**It also returns `socialSecurityNumber`, `residentialAddress` and
+`contactInformation`.** We do not need any of those, so `Child.from_api` drops
+them on the way in (`models._SENSITIVE`). Anything retained can end up in a
+state file, a digest, or a prompt; the cheapest way not to leak a fødselsnummer
+is never to hold one.
+
+### `/message-threads`
+
+**One child id per request.** Passing several is rejected outright:
+
+    {"validationErrors": {"childIds": {"errorCode": "invalid_child_ids",
+                          "message": "Only one child id is supported"}}}
+
+`startDate` / `endDate` are optional. A comma-separated `childIds` returns 403,
+not 400 -- worth knowing, since 403 reads like an auth problem and is not one.
+
+Response is `{"items": [...], "count": n}`. **`count` is not the item count** --
+it was 0 alongside 451 items. Do not use it for pagination or totals.
+
+Each item: `messageThreadId`, `title`, `sender`, `createdAt`, `isRead`,
+`numberOfUnreadMessages`, `hasAttachments`, `recipients`, `child`, and
+`lastMessage`.
+
+### `lastMessage` is the whole point
+
+`lastMessage` embeds `{id, body, sender, createdAt, isDeleted}` -- the **full
+body**, not a preview. So the thread list alone is enough for triage, and the
+tool makes **one request per child** rather than one per thread. With ~540
+threads per child that is the difference between a working tool and a crawler.
+
+### `/message-threads/{id}`
+
+Requires `childPersonId`. Without it: 404. With `childId` instead: 404.
+Returns `{messageThreadId, title, messages, recipients, createdAt, ...}`.
+Only needed for full conversation history, which triage does not use.
+
+### Read-state
+
+`isRead` and `numberOfUnreadMessages` are exposed, so Vigilo's own read-state is
+the primary "is this new" signal, with our seen-set as a second filter. That
+means anything already read in the app never comes back as news here.
+
+Observed on the first real run: 2 children, ~540 threads each, **367 unread**.
+Which is the problem this tool exists to solve, stated numerically.
