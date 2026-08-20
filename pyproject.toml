@@ -1,0 +1,13 @@
+[project]
+name = "vigilo-pain-reliever"
+version = "0.1.0"
+description = "Checks Vigilo so you don't have to. Notifies only when something actually needs you."
+requires-python = ">=3.11"
+dependencies = ["playwright>=1.50", "httpx>=0.27"]
+
+[project.scripts]
+vigilo = "vigilo.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

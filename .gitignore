@@ -1,0 +1,12 @@
+# Nothing secret should ever be in this repo, but belt and braces:
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+
+# Captures and dumps, if ever produced inside the repo by mistake
+discovery.jsonl
+*.har
+tokens.json
+state.json
+digest.md
