@@ -109,22 +109,37 @@ class VigiloClient:
         items = data.get("items", []) if isinstance(data, dict) else data
         return [ThreadSummary.from_api(d, child_id=child_id) for d in items]
 
-    def unread_messages(self, children: Sequence[Child]) -> list[Message]:
-        """Every unread message across all children, newest first.
+    def collect_messages(
+        self,
+        children: Sequence[Child],
+        *,
+        only_unread: bool = True,
+        since: datetime | None = None,
+    ) -> list[Message]:
+        """Messages across all children, newest first.
 
         Uses each thread's embedded `lastMessage`, so this is one request per
         child rather than one per thread -- with several hundred threads per
         child that is the whole difference.
+
+        `only_unread` follows Vigilo's own read-state, which is what the routine
+        check wants. A catch-up review wants `False` plus a `since`, because
+        "did I miss anything this week" includes things already marked read.
         """
         out: list[Message] = []
         for child in children:
             for t in self.message_threads(child.id):
-                if t.unread:
-                    out.append(
-                        Message.from_thread(t.raw, child_id=child.id, child_name=child.name)
-                    )
+                if only_unread and not t.unread:
+                    continue
+                msg = Message.from_thread(t.raw, child_id=child.id, child_name=child.name)
+                if since and (msg.sent_at is None or msg.sent_at < since):
+                    continue
+                out.append(msg)
         out.sort(key=lambda m: m.sent_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
         return out
+
+    def unread_messages(self, children: Sequence[Child]) -> list[Message]:
+        return self.collect_messages(children, only_unread=True)
 
     def message_thread(self, thread_id: str, *, child_person_id: str | None = None,
                        title: str | None = None, child_name: str | None = None) -> list[Message]:

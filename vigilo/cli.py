@@ -49,7 +49,7 @@ def _collect(token) -> tuple[list, list]:
     """Fetch children and their unread messages. Returns (children, messages).
 
     Only unread threads are considered. Vigilo's own read-state is a better
-    signal than our bookkeeping alone: if Tor already read something in the app,
+    signal than our bookkeeping alone: if the user already read something in the app,
     it should not come back as news here.
     """
     from .client import VigiloClient
@@ -144,6 +144,39 @@ def _check(args: argparse.Namespace) -> int:
             f"{len(children)} barn, {len(messages)} uleste, {len(fresh)} nye"
             + (" — varsel sendt" if sent else " — ingenting som haster")
         )
+    if warning:
+        _print_err(f"vigilo: {warning}")
+    return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    """Catch-up: triage a time window regardless of read- or seen-state.
+
+    Distinct from `check`, which reports only what is new since the last run.
+    This answers "did I miss anything this week", so it deliberately ignores
+    both Vigilo's read flag and our own seen-set, and never notifies or records.
+    """
+    from datetime import timedelta, timezone as _tz
+
+    from .client import VigiloClient
+    from .triage import triage
+
+    since = datetime.now(_tz.utc) - timedelta(days=args.days)
+    token = auth.get_access_token(allow_interactive=False, notify=notify.notify_problem)
+
+    with VigiloClient(token) as client:
+        children = client.children()
+        messages = client.collect_messages(
+            children, only_unread=args.unread_only, since=since
+        )
+
+    if not messages:
+        print(f"Ingen meldinger siste {args.days} døgn.")
+        return 0
+
+    verdicts, warning = triage(messages, model=args.model)
+    digest = notify.render_digest(messages, verdicts, warning=warning)
+    print(digest)
     if warning:
         _print_err(f"vigilo: {warning}")
     return 0
@@ -284,6 +317,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--quiet", action="store_true", help="ikke send macOS-varsel")
     s.add_argument("--print-digest", action="store_true")
     s.set_defaults(func=cmd_check)
+
+    s = sub.add_parser("review", help="gå gjennom en periode (ignorerer lest/sett)")
+    s.add_argument("--days", type=int, default=7)
+    s.add_argument("--unread-only", action="store_true", help="bare uleste")
+    s.add_argument("--model", default="claude-opus-5")
+    s.set_defaults(func=cmd_review)
 
     s = sub.add_parser("show", help="vis siste digest")
     s.set_defaults(func=cmd_show)
